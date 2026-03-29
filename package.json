@@ -1,0 +1,44 @@
+{
+  "name": "cccosttracker",
+  "version": "1.0.0",
+  "description": "Terminal analytics dashboard for tracking Claude Code costs, token usage, and session history",
+  "main": "src/dashboard.js",
+  "bin": {
+    "cccost": "./bin/cccost.js"
+  },
+  "scripts": {
+    "start": "node src/dashboard.js"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "cost-tracker",
+    "analytics",
+    "terminal",
+    "dashboard",
+    "tui",
+    "anthropic",
+    "token-usage"
+  ],
+  "author": "Sagar Puri",
+  "license": "MIT",
+  "type": "commonjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sagarpuri/cccosttracker.git"
+  },
+  "homepage": "https://github.com/sagarpuri/cccosttracker#readme",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "blessed": "^0.1.81",
+    "blessed-contrib": "^4.11.0"
+  }
+}
