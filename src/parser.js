@@ -23,10 +23,10 @@ function getClaudeDir() {
   return path.join(os.homedir(), '.claude');
 }
 
-// Decode folder name like "-Users-sagarpuri-Documents-DTSL-brevo-context"
+// Decode folder name (e.g. "-Users-john-Documents-myproject")
 // back to the real path by greedily matching existing directories
 function decodeFolderName(folder) {
-  const parts = folder.split('-').filter(Boolean); // ["Users","sagarpuri","Documents","DTSL","brevo","context"]
+  const parts = folder.split('-').filter(Boolean);
   let resolved = '/';
   let i = 0;
 
@@ -221,10 +221,7 @@ async function getAllSessions() {
       try {
         const session = await parseSessionFile(filePath);
         if (session.messageCount > 0) {
-          // Derive project name from folder path encoding
-          // Folder format: -Users-sagarpuri-Documents-DTSL-brevo-context
-          // Actual path: /Users/sagarpuri/Documents/DTSL/brevo-context
-          // We decode by reading the actual cwd from session data, or parse the folder name
+          // Decode the folder name back to the real project path
           const projectName = decodeFolderName(folder);
           session.project = projectName;
           session.filePath = filePath;
