@@ -37,7 +37,7 @@ npx cccosttracker
 ### From source
 
 ```bash
-git clone https://github.com/sagarpuri/cccosttracker.git
+git clone https://github.com/sagarkvsl/cccosttracker.git
 cd cccosttracker
 npm install
 npm start

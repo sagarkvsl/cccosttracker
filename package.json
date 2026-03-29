@@ -25,9 +25,9 @@
   "type": "commonjs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sagarpuri/cccosttracker.git"
+    "url": "git+https://github.com/sagarkvsl/cccosttracker.git"
   },
-  "homepage": "https://github.com/sagarpuri/cccosttracker#readme",
+  "homepage": "https://github.com/sagarkvsl/cccosttracker#readme",
   "engines": {
     "node": ">=18.0.0"
   },
