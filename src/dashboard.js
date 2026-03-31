@@ -3,7 +3,7 @@ const contrib = require('blessed-contrib');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { getAllSessions, aggregateByDay, aggregateByProject, getSessionsForDay, calculateCost, PRICING } = require('./parser');
+const { getAllSessions, filterSessions, aggregateByDay, aggregateByProject, aggregateByModel, getSessionsForDay, calculateCost, exportToJson, exportToCsv, PRICING } = require('./parser');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 
@@ -56,6 +56,8 @@ async function launch() {
   pages.push({ name: 'Daily', build: () => buildDailyPage(screen, dailyData, sessions) });
   // Page 5: Real-Time Monitor
   pages.push({ name: 'Live', build: () => buildLivePage(screen) });
+  // Page 6: Export & Filter
+  pages.push({ name: 'Export', build: () => buildExportPage(screen, sessions) });
 
   let currentWidgets = null;
   let cleanupFn = null;
@@ -83,7 +85,7 @@ async function launch() {
     // Footer
     const footer = blessed.box({
       bottom: 0, left: 0, width: '100%', height: 1,
-      content: ' q: Quit | ←→: Switch Pages | ↑↓/j/k: Scroll | Enter: Details | Claude Code Cost Tracker v2.0',
+      content: ' q: Quit | ←→/1-6: Pages | ↑↓/j/k: Scroll | Enter: Details | claudecost v2.0',
       style: { fg: 'gray' },
     });
     screen.append(footer);
@@ -108,6 +110,7 @@ async function launch() {
   screen.key(['3'], () => renderPage(2));
   screen.key(['4'], () => renderPage(3));
   screen.key(['5'], () => renderPage(4));
+  screen.key(['6'], () => renderPage(5));
   screen.key(['q', 'C-c'], () => process.exit(0));
 
   renderPage(0);
@@ -680,6 +683,167 @@ function buildLivePage(screen) {
   }
 
   return { widgets, cleanup };
+}
+
+// ═══════════════════════════════════════════
+// PAGE 6: EXPORT & FILTER
+// ═══════════════════════════════════════════
+function buildExportPage(screen, sessions) {
+  const widgets = [];
+  const w = Math.max(screen.width, 100);
+  const h = Math.max(screen.height, 30);
+
+  const title = blessed.box({
+    top: 1, left: 0, width: '100%', height: 1,
+    content: `  {cyan-fg}{bold}Export & Filter{/bold}{/cyan-fg}  {gray-fg}Export session data or filter by date/project/model{/gray-fg}`,
+    tags: true,
+  });
+  widgets.push(title);
+
+  // Filter status
+  let currentFilter = { startDate: null, endDate: null, project: null, model: null };
+  let filteredSessions = sessions;
+
+  const filterBox = blessed.box({
+    top: 2, left: 0, width: '100%', height: 5,
+    label: ' Active Filters ',
+    tags: true, border: { type: 'line' },
+    style: { border: { fg: 'yellow' }, label: { bold: true } },
+    padding: { left: 1 },
+  });
+  widgets.push(filterBox);
+
+  function updateFilterDisplay() {
+    const lines = [];
+    lines.push(`  {bold}Date Range:{/bold}  ${currentFilter.startDate || 'any'} → ${currentFilter.endDate || 'any'}`);
+    lines.push(`  {bold}Project:{/bold}     ${currentFilter.project || 'all'}     {bold}Model:{/bold} ${currentFilter.model || 'all'}     {bold}Matched:{/bold} {green-fg}${filteredSessions.length}{/green-fg} sessions`);
+    filterBox.setContent(lines.join('\n'));
+  }
+  updateFilterDisplay();
+
+  // Action list
+  const modelData = aggregateByModel(sessions);
+  const projectNames = [...new Set(sessions.map(s => s.project).filter(Boolean))].sort();
+  const modelNames = modelData.map(m => m.model);
+
+  const actionList = blessed.list({
+    top: 7, left: 0, width: Math.floor(w * 0.5), height: h - 9,
+    label: ' Actions ',
+    tags: true, keys: true, vi: true, mouse: true, interactive: true,
+    border: { type: 'line' },
+    style: { border: { fg: 'cyan' }, label: { bold: true }, selected: { bg: 'cyan', fg: 'black' } },
+    padding: { left: 1 },
+  });
+
+  const actions = [
+    '{cyan-fg}{bold}── Export ──{/bold}{/cyan-fg}',
+    '  Export to JSON (~/claudecost-export.json)',
+    '  Export to CSV  (~/claudecost-export.csv)',
+    '',
+    '{cyan-fg}{bold}── Filter by Date ──{/bold}{/cyan-fg}',
+    '  Today',
+    '  Last 7 days',
+    '  Last 30 days',
+    '  This month',
+    '  Clear date filter',
+    '',
+    '{cyan-fg}{bold}── Filter by Project ──{/bold}{/cyan-fg}',
+    ...projectNames.map(p => '  ' + p),
+    '  Clear project filter',
+    '',
+    '{cyan-fg}{bold}── Filter by Model ──{/bold}{/cyan-fg}',
+    ...modelNames.map(m => '  ' + m),
+    '  Clear model filter',
+  ];
+  actionList.setItems(actions);
+  widgets.push(actionList);
+
+  // Preview / results panel
+  const previewBox = blessed.box({
+    top: 7, left: Math.floor(w * 0.5), width: w - Math.floor(w * 0.5), height: h - 9,
+    label: ' Preview ',
+    tags: true, border: { type: 'line' },
+    style: { border: { fg: 'cyan' }, label: { bold: true } },
+    padding: { left: 1 },
+    scrollable: true, mouse: true, keys: true,
+  });
+  widgets.push(previewBox);
+
+  function updatePreview() {
+    filteredSessions = filterSessions(sessions, currentFilter);
+    updateFilterDisplay();
+
+    const totalCost = filteredSessions.reduce((s, x) => s + x.totalCost, 0);
+    const totalTokens = filteredSessions.reduce((s, x) => s + x.totalInputTokens + x.totalOutputTokens, 0);
+    const byProj = aggregateByProject(filteredSessions);
+
+    const lines = [
+      `{bold}Filtered Results:{/bold} ${filteredSessions.length} sessions`,
+      `{bold}Total Cost:{/bold} {green-fg}$${totalCost.toFixed(2)}{/green-fg}`,
+      `{bold}Total Tokens:{/bold} ${fmtNum(totalTokens)}`,
+      '',
+      '{cyan-fg}{bold}By Project:{/bold}{/cyan-fg}',
+    ];
+    for (const p of byProj.slice(0, 15)) {
+      lines.push(`  ${pad(truncate(p.project, 24), 25)} {green-fg}$${p.cost.toFixed(2)}{/green-fg}`);
+    }
+    previewBox.setContent(lines.join('\n'));
+    screen.render();
+  }
+  updatePreview();
+
+  actionList.on('select', (item, index) => {
+    const text = actions[index].replace(/\{[^}]+\}/g, '').trim();
+
+    // Export actions
+    if (text.startsWith('Export to JSON')) {
+      const outPath = path.join(os.homedir(), 'claudecost-export.json');
+      fs.writeFileSync(outPath, exportToJson(filteredSessions));
+      previewBox.setContent(`{green-fg}{bold}Exported!{/bold}{/green-fg}\n\nSaved ${filteredSessions.length} sessions to:\n${outPath}`);
+      screen.render();
+      return;
+    }
+    if (text.startsWith('Export to CSV')) {
+      const outPath = path.join(os.homedir(), 'claudecost-export.csv');
+      fs.writeFileSync(outPath, exportToCsv(filteredSessions));
+      previewBox.setContent(`{green-fg}{bold}Exported!{/bold}{/green-fg}\n\nSaved ${filteredSessions.length} sessions to:\n${outPath}`);
+      screen.render();
+      return;
+    }
+
+    // Date filters
+    const today = new Date().toISOString().slice(0, 10);
+    if (text === 'Today') {
+      currentFilter.startDate = today;
+      currentFilter.endDate = today;
+    } else if (text === 'Last 7 days') {
+      const d = new Date(); d.setDate(d.getDate() - 7);
+      currentFilter.startDate = d.toISOString().slice(0, 10);
+      currentFilter.endDate = today;
+    } else if (text === 'Last 30 days') {
+      const d = new Date(); d.setDate(d.getDate() - 30);
+      currentFilter.startDate = d.toISOString().slice(0, 10);
+      currentFilter.endDate = today;
+    } else if (text === 'This month') {
+      currentFilter.startDate = today.slice(0, 7) + '-01';
+      currentFilter.endDate = today;
+    } else if (text === 'Clear date filter') {
+      currentFilter.startDate = null;
+      currentFilter.endDate = null;
+    } else if (text === 'Clear project filter') {
+      currentFilter.project = null;
+    } else if (text === 'Clear model filter') {
+      currentFilter.model = null;
+    } else if (projectNames.includes(text)) {
+      currentFilter.project = text;
+    } else if (modelNames.includes(text)) {
+      currentFilter.model = text;
+    }
+
+    updatePreview();
+  });
+
+  return { widgets, focus: actionList };
 }
 
 // ── Day detail popup ──

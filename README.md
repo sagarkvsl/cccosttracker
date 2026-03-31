@@ -1,4 +1,4 @@
-# cccosttracker
+# claudecosttracker
 
 Terminal analytics dashboard for tracking [Claude Code](https://docs.anthropic.com/en/docs/claude-code) costs, token usage, and session history.
 
@@ -9,43 +9,46 @@ Terminal analytics dashboard for tracking [Claude Code](https://docs.anthropic.c
 Reads your local Claude Code session data (`~/.claude/projects/`) and displays a rich terminal dashboard with:
 
 - **Cost tracking** — Total, daily, per-project, per-session costs using official Anthropic API pricing
-- **Token analytics** — Input, output, cache write, cache read breakdowns
-- **Multi-page dashboard** — 5 interactive pages with charts, tables, and detail popups
+- **Subagent support** — Includes costs from subagent sessions (Explore, Plan, etc.)
+- **Token analytics** — Input, output, cache write, cache read breakdowns per model
+- **Multi-page dashboard** — 6 interactive pages with charts, tables, and detail popups
 - **Real-time monitoring** — Watch active sessions as they generate tokens
+- **Filter & export** — Filter by date range, project, or model; export to JSON or CSV
 - **Per-message accuracy** — Costs attributed to exact days using message timestamps, deduplicated by request ID
+- **Session caching** — Parsed sessions are cached in memory; unchanged files are not re-parsed
 
 ## Install
 
 ### npm (recommended)
 
 ```bash
-npm install -g cccosttracker
+npm install -g claudecosttracker
 ```
 
 Then run:
 
 ```bash
-cccost
+claudecost
 ```
 
 ### npx (no install)
 
 ```bash
-npx cccosttracker
+npx claudecosttracker
 ```
 
 ### From source
 
 ```bash
-git clone https://github.com/sagarkvsl/cccosttracker.git
-cd cccosttracker
+git clone https://github.com/sagarkvsl/claudecosttracker.git
+cd claudecosttracker
 npm install
 npm start
 ```
 
 ## Dashboard Pages
 
-Navigate with `←→` arrow keys or press `1-5`:
+Navigate with `←→` arrow keys or press `1-6`:
 
 | Page | Key | Description |
 |------|-----|-------------|
@@ -54,6 +57,7 @@ Navigate with `←→` arrow keys or press `1-5`:
 | **Projects** | `3` | Bar chart + detailed table with cost distribution per project |
 | **Daily** | `4` | Day-by-day cost analysis, Enter for per-session breakdown with time ranges |
 | **Live** | `5` | Real-time monitor of active Claude Code sessions |
+| **Export** | `6` | Filter by date/project/model, export to JSON or CSV |
 
 ### Keyboard shortcuts
 
@@ -61,9 +65,9 @@ Navigate with `←→` arrow keys or press `1-5`:
 |-----|--------|
 | `←` `→` | Switch pages |
 | `↑` `↓` `j` `k` | Scroll lists |
-| `Enter` | View details (sessions, daily breakdown) |
+| `Enter` | View details / execute action |
 | `q` `Esc` | Quit / close popup |
-| `1-5` | Jump to page |
+| `1-6` | Jump to page |
 
 ## Pricing
 
@@ -81,9 +85,12 @@ Uses official [Anthropic API pricing](https://docs.anthropic.com/en/docs/about-c
 
 1. Scans `~/.claude/projects/` for session JSONL files
 2. Parses each message's `usage` object for token counts
-3. Deduplicates by `requestId` (JSONL logs multiple entries per API call)
-4. Attributes costs to exact days using per-message timestamps
-5. Calculates costs using official Anthropic pricing rates
+3. Discovers and parses subagent JSONL files (in `<session-uuid>/subagents/`)
+4. Deduplicates by `requestId` (JSONL logs multiple entries per API call)
+5. Attributes costs to exact days using per-message timestamps
+6. Tracks per-model usage (Opus, Sonnet, Haiku separately)
+7. Calculates costs using official Anthropic pricing rates
+8. Caches parsed results — only re-parses files that have changed
 
 ## Requirements
 

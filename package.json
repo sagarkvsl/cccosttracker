@@ -4,7 +4,7 @@
   "description": "Terminal analytics dashboard for tracking Claude Code costs, token usage, and session history",
   "main": "src/dashboard.js",
   "bin": {
-    "cccost": "./bin/cccost.js"
+    "claudecost": "./bin/cccost.js"
   },
   "scripts": {
     "start": "node src/dashboard.js"

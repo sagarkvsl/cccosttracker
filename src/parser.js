@@ -3,35 +3,41 @@ const path = require('path');
 const os = require('os');
 const readline = require('readline');
 
-// Anthropic pricing per million tokens (from platform.claude.com/docs/en/about-claude/pricing)
-// Cache write 5m = 1.25x base input, Cache write 1h = 2x base input, Cache read = 0.1x base input
+// ─── Pricing ─────────────────────────────────────────────────────────────────
+// From platform.claude.com/docs/en/about-claude/pricing (March 2026)
+// Cache write 5m = 1.25x base input, 1h = 2x base input, read = 0.1x base input
 const PRICING = {
-  'claude-opus-4-6':            { input: 5.0,  output: 25.0, cache_write_5m: 6.25, cache_write_1h: 10.0, cache_read: 0.50 },
-  'claude-opus-4-5-20251101':   { input: 5.0,  output: 25.0, cache_write_5m: 6.25, cache_write_1h: 10.0, cache_read: 0.50 },
+  'claude-opus-4-6':            { input: 5.0,  output: 25.0, cache_write_5m: 6.25,  cache_write_1h: 10.0, cache_read: 0.50 },
+  'claude-opus-4-5-20251101':   { input: 5.0,  output: 25.0, cache_write_5m: 6.25,  cache_write_1h: 10.0, cache_read: 0.50 },
   'claude-opus-4-1-20250805':   { input: 15.0, output: 75.0, cache_write_5m: 18.75, cache_write_1h: 30.0, cache_read: 1.50 },
   'claude-opus-4-20250514':     { input: 15.0, output: 75.0, cache_write_5m: 18.75, cache_write_1h: 30.0, cache_read: 1.50 },
-  'claude-sonnet-4-6':          { input: 3.0,  output: 15.0, cache_write_5m: 3.75, cache_write_1h: 6.0, cache_read: 0.30 },
-  'claude-sonnet-4-5-20250929': { input: 3.0,  output: 15.0, cache_write_5m: 3.75, cache_write_1h: 6.0, cache_read: 0.30 },
-  'claude-sonnet-4-20250514':   { input: 3.0,  output: 15.0, cache_write_5m: 3.75, cache_write_1h: 6.0, cache_read: 0.30 },
-  'claude-haiku-4-5-20251001':  { input: 1.0,  output: 5.0,  cache_write_5m: 1.25, cache_write_1h: 2.0, cache_read: 0.10 },
-  'claude-3-5-haiku-20241022':  { input: 0.80, output: 4.0,  cache_write_5m: 1.0, cache_write_1h: 1.6, cache_read: 0.08 },
+  'claude-sonnet-4-6':          { input: 3.0,  output: 15.0, cache_write_5m: 3.75,  cache_write_1h: 6.0,  cache_read: 0.30 },
+  'claude-sonnet-4-5-20250929': { input: 3.0,  output: 15.0, cache_write_5m: 3.75,  cache_write_1h: 6.0,  cache_read: 0.30 },
+  'claude-sonnet-4-20250514':   { input: 3.0,  output: 15.0, cache_write_5m: 3.75,  cache_write_1h: 6.0,  cache_read: 0.30 },
+  'claude-haiku-4-5-20251001':  { input: 1.0,  output: 5.0,  cache_write_5m: 1.25,  cache_write_1h: 2.0,  cache_read: 0.10 },
+  'claude-haiku-4-5':           { input: 1.0,  output: 5.0,  cache_write_5m: 1.25,  cache_write_1h: 2.0,  cache_read: 0.10 },
+  'claude-3-5-haiku-20241022':  { input: 0.80, output: 4.0,  cache_write_5m: 1.0,   cache_write_1h: 1.6,  cache_read: 0.08 },
 };
 
 const DEFAULT_PRICING = { input: 5.0, output: 25.0, cache_write_5m: 6.25, cache_write_1h: 10.0, cache_read: 0.50 };
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function getClaudeDir() {
   return path.join(os.homedir(), '.claude');
 }
 
-// Decode folder name (e.g. "-Users-john-Documents-myproject")
-// back to the real path by greedily matching existing directories
+// Cache decoded folder names to avoid repeated fs.statSync calls
+const _folderCache = new Map();
+
 function decodeFolderName(folder) {
+  if (_folderCache.has(folder)) return _folderCache.get(folder);
+
   const parts = folder.split('-').filter(Boolean);
   let resolved = '/';
   let i = 0;
 
   while (i < parts.length) {
-    // Try longest match first (greedy: join remaining parts with -)
     let matched = false;
     for (let end = parts.length; end > i; end--) {
       const candidate = parts.slice(i, end).join('-');
@@ -43,21 +49,23 @@ function decodeFolderName(folder) {
           matched = true;
           break;
         }
-      } catch (e) {}
+      } catch (e) { /* not a valid path */ }
     }
     if (!matched) {
-      // Can't resolve further, join remaining with -
       resolved = path.join(resolved, parts.slice(i).join('-'));
       break;
     }
   }
 
-  // Strip home dir prefix and Documents/ for display
   const home = os.homedir();
   let display = resolved.startsWith(home) ? resolved.slice(home.length + 1) : resolved;
   display = display.replace(/^Documents\//, '');
+
+  _folderCache.set(folder, display);
   return display;
 }
+
+// ─── Cost Calculation ────────────────────────────────────────────────────────
 
 function calculateCost(model, usage) {
   const pricing = PRICING[model] || DEFAULT_PRICING;
@@ -65,29 +73,29 @@ function calculateCost(model, usage) {
   const outputTokens = usage.output_tokens || 0;
   const cacheReadTokens = usage.cache_read_input_tokens || 0;
 
-  // Extract 5m vs 1h cache write tokens from the cache_creation breakdown
   const cacheCreation = usage.cache_creation || {};
   const cacheWrite5m = cacheCreation.ephemeral_5m_input_tokens || 0;
   const cacheWrite1h = cacheCreation.ephemeral_1h_input_tokens || 0;
-  // Fallback: if no breakdown, use total cache_creation_input_tokens as 5m
   const totalCacheWrite = usage.cache_creation_input_tokens || 0;
   const fallbackCacheWrite = (cacheWrite5m + cacheWrite1h === 0) ? totalCacheWrite : 0;
 
-  const cost =
+  return (
     (inputTokens / 1_000_000) * pricing.input +
     (outputTokens / 1_000_000) * pricing.output +
     ((cacheWrite5m + fallbackCacheWrite) / 1_000_000) * pricing.cache_write_5m +
     (cacheWrite1h / 1_000_000) * pricing.cache_write_1h +
-    (cacheReadTokens / 1_000_000) * pricing.cache_read;
-
-  return cost;
+    (cacheReadTokens / 1_000_000) * pricing.cache_read
+  );
 }
 
-async function parseSessionFile(filePath) {
-  const results = {
+// ─── JSONL Parsing ───────────────────────────────────────────────────────────
+
+function createEmptyResults() {
+  return {
     sessionId: null,
     project: null,
     model: null,
+    models: {},        // { modelName: { input, output, cacheWrite, cacheRead, cost } }
     startedAt: null,
     totalInputTokens: 0,
     totalOutputTokens: 0,
@@ -95,155 +103,292 @@ async function parseSessionFile(filePath) {
     totalCacheReadTokens: 0,
     totalCost: 0,
     messageCount: 0,
-    // Per-day cost breakdown using actual message timestamps
-    costByDay: {},   // { 'YYYY-MM-DD': { cost, tokens, input, output, cacheWrite, cacheRead, msgs } }
+    costByDay: {},
+    subagents: [],     // [{ agentType, description, cost, tokens }]
   };
+}
 
+function aggregateUsageMap(usageByRequest, results) {
+  for (const [, entry] of usageByRequest) {
+    const u = entry.usage;
+    const inputTok = u.input_tokens || 0;
+    const outputTok = u.output_tokens || 0;
+    const cacheWriteTok = u.cache_creation_input_tokens || 0;
+    const cacheReadTok = u.cache_read_input_tokens || 0;
+    const cost = calculateCost(entry.model, u);
+
+    results.totalInputTokens += inputTok;
+    results.totalOutputTokens += outputTok;
+    results.totalCacheWriteTokens += cacheWriteTok;
+    results.totalCacheReadTokens += cacheReadTok;
+    results.totalCost += cost;
+
+    // Per-model tracking
+    const m = entry.model || 'unknown';
+    if (!results.models[m]) results.models[m] = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 };
+    results.models[m].input += inputTok;
+    results.models[m].output += outputTok;
+    results.models[m].cacheWrite += cacheWriteTok;
+    results.models[m].cacheRead += cacheReadTok;
+    results.models[m].cost += cost;
+
+    // Per-day attribution
+    let day = null;
+    if (entry.timestamp) {
+      day = typeof entry.timestamp === 'string'
+        ? entry.timestamp.slice(0, 10)
+        : new Date(entry.timestamp).toISOString().slice(0, 10);
+    }
+    if (day) {
+      if (!results.costByDay[day]) {
+        results.costByDay[day] = { cost: 0, tokens: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, msgs: 0, firstTs: null, lastTs: null };
+      }
+      const d = results.costByDay[day];
+      d.cost += cost;
+      d.tokens += inputTok + outputTok;
+      d.input += inputTok;
+      d.output += outputTok;
+      d.cacheWrite += cacheWriteTok;
+      d.cacheRead += cacheReadTok;
+      d.msgs++;
+      const ts = entry.timestamp;
+      if (!d.firstTs || ts < d.firstTs) d.firstTs = ts;
+      if (!d.lastTs || ts > d.lastTs) d.lastTs = ts;
+    }
+  }
+  results.messageCount = usageByRequest.size;
+}
+
+function parseJsonlStream(filePath) {
   return new Promise((resolve, reject) => {
+    const usageByRequest = new Map();
+    let sessionId = null;
+    let project = null;
+    let model = null;
+    let startedAt = null;
+    let lineCount = 0;
+
     const stream = fs.createReadStream(filePath, { encoding: 'utf-8' });
     const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-    // Collect the last usage entry per requestId to avoid double-counting
-    // (JSONL logs multiple entries per API call with cumulative usage)
-    const usageByRequest = new Map(); // requestId -> { model, usage, timestamp }
 
     rl.on('line', (line) => {
       if (!line.trim()) return;
       try {
         const entry = JSON.parse(line);
-
-        if (!results.sessionId && entry.sessionId) {
-          results.sessionId = entry.sessionId;
-        }
-        if (!results.project && entry.cwd) {
-          results.project = path.basename(entry.cwd);
-        }
-        if (entry.timestamp && !results.startedAt) {
-          results.startedAt = new Date(entry.timestamp);
-        }
+        if (!sessionId && entry.sessionId) sessionId = entry.sessionId;
+        if (!project && entry.cwd) project = path.basename(entry.cwd);
+        if (entry.timestamp && !startedAt) startedAt = new Date(entry.timestamp);
 
         const msg = entry.message;
         if (msg && typeof msg === 'object' && msg.usage) {
-          if (msg.model) results.model = msg.model;
-          const requestId = entry.requestId || entry.uuid || ('line-' + results.messageCount);
-          // Always overwrite — last entry per requestId has the final cumulative usage
+          if (msg.model) model = msg.model;
+          const requestId = entry.requestId || entry.uuid || ('line-' + lineCount);
           usageByRequest.set(requestId, {
-            model: msg.model || results.model,
+            model: msg.model || model,
             usage: msg.usage,
             timestamp: entry.timestamp,
           });
-          results.messageCount++;
+          lineCount++;
         }
-      } catch (e) {
-        // skip malformed lines
-      }
+      } catch (e) { /* skip malformed */ }
     });
 
-    rl.on('close', () => {
-      // Now aggregate using only the final usage per unique request
-      for (const [, entry] of usageByRequest) {
-        const u = entry.usage;
-        const inputTok = u.input_tokens || 0;
-        const outputTok = u.output_tokens || 0;
-        const cacheWriteTok = u.cache_creation_input_tokens || 0;
-        const cacheReadTok = u.cache_read_input_tokens || 0;
-        const cost = calculateCost(entry.model, u);
-
-        results.totalInputTokens += inputTok;
-        results.totalOutputTokens += outputTok;
-        results.totalCacheWriteTokens += cacheWriteTok;
-        results.totalCacheReadTokens += cacheReadTok;
-        results.totalCost += cost;
-
-        // Per-day attribution
-        let day = null;
-        if (entry.timestamp) {
-          day = typeof entry.timestamp === 'string'
-            ? entry.timestamp.slice(0, 10)
-            : new Date(entry.timestamp).toISOString().slice(0, 10);
-        }
-        if (day) {
-          if (!results.costByDay[day]) {
-            results.costByDay[day] = { cost: 0, tokens: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, msgs: 0, firstTs: null, lastTs: null };
-          }
-          results.costByDay[day].cost += cost;
-          results.costByDay[day].tokens += inputTok + outputTok;
-          results.costByDay[day].input += inputTok;
-          results.costByDay[day].output += outputTok;
-          results.costByDay[day].cacheWrite += cacheWriteTok;
-          results.costByDay[day].cacheRead += cacheReadTok;
-          results.costByDay[day].msgs++;
-          const ts = entry.timestamp;
-          if (!results.costByDay[day].firstTs || ts < results.costByDay[day].firstTs) {
-            results.costByDay[day].firstTs = ts;
-          }
-          if (!results.costByDay[day].lastTs || ts > results.costByDay[day].lastTs) {
-            results.costByDay[day].lastTs = ts;
-          }
-        }
-      }
-
-      // Update messageCount to unique requests
-      results.messageCount = usageByRequest.size;
-
-      if (!results.startedAt) {
-        try {
-          const stat = fs.statSync(filePath);
-          results.startedAt = stat.birthtime;
-        } catch (e) {}
-      }
-      resolve(results);
-    });
-
+    rl.on('close', () => resolve({ usageByRequest, sessionId, project, model, startedAt }));
     rl.on('error', reject);
   });
 }
+
+async function parseSessionFile(filePath) {
+  const results = createEmptyResults();
+  const parsed = await parseJsonlStream(filePath);
+
+  results.sessionId = parsed.sessionId;
+  results.project = parsed.project;
+  results.model = parsed.model;
+  results.startedAt = parsed.startedAt;
+
+  aggregateUsageMap(parsed.usageByRequest, results);
+
+  if (!results.startedAt) {
+    try { results.startedAt = fs.statSync(filePath).birthtime; } catch (e) {}
+  }
+
+  return results;
+}
+
+// ─── Subagent Parsing ────────────────────────────────────────────────────────
+
+async function parseSubagents(sessionDir) {
+  const subagentsDir = path.join(sessionDir, 'subagents');
+  if (!fs.existsSync(subagentsDir)) return [];
+
+  const subagents = [];
+  let files;
+  try { files = fs.readdirSync(subagentsDir); } catch (e) { return []; }
+
+  const jsonlFiles = files.filter(f => f.endsWith('.jsonl'));
+
+  for (const file of jsonlFiles) {
+    const jsonlPath = path.join(subagentsDir, file);
+    const metaPath = jsonlPath.replace('.jsonl', '.meta.json');
+
+    let meta = {};
+    try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')); } catch (e) {}
+
+    const parsed = await parseJsonlStream(jsonlPath);
+    const subResult = createEmptyResults();
+    aggregateUsageMap(parsed.usageByRequest, subResult);
+
+    if (subResult.messageCount > 0) {
+      subagents.push({
+        agentType: meta.agentType || 'unknown',
+        description: meta.description || '',
+        cost: subResult.totalCost,
+        input: subResult.totalInputTokens,
+        output: subResult.totalOutputTokens,
+        cacheWrite: subResult.totalCacheWriteTokens,
+        cacheRead: subResult.totalCacheReadTokens,
+        messageCount: subResult.messageCount,
+        models: subResult.models,
+        costByDay: subResult.costByDay,
+      });
+    }
+  }
+
+  return subagents;
+}
+
+// ─── Session Discovery ───────────────────────────────────────────────────────
+
+// Cache for parsed sessions — keyed by filePath + mtime
+const _sessionCache = new Map();
 
 async function getAllSessions() {
   const claudeDir = getClaudeDir();
   const projectsDir = path.join(claudeDir, 'projects');
 
-  if (!fs.existsSync(projectsDir)) {
-    return [];
-  }
+  if (!fs.existsSync(projectsDir)) return [];
 
   const sessions = [];
-  const projectFolders = fs.readdirSync(projectsDir);
+  let projectFolders;
+  try { projectFolders = fs.readdirSync(projectsDir); } catch (e) { return []; }
 
   for (const folder of projectFolders) {
     const folderPath = path.join(projectsDir, folder);
-    if (!fs.statSync(folderPath).isDirectory()) continue;
+    let stat;
+    try { stat = fs.statSync(folderPath); } catch (e) { continue; }
+    if (!stat.isDirectory()) continue;
 
-    const files = fs.readdirSync(folderPath).filter(f => f.endsWith('.jsonl'));
+    let files;
+    try { files = fs.readdirSync(folderPath); } catch (e) { continue; }
 
-    for (const file of files) {
+    const jsonlFiles = files.filter(f => f.endsWith('.jsonl'));
+
+    for (const file of jsonlFiles) {
       const filePath = path.join(folderPath, file);
+
       try {
-        const session = await parseSessionFile(filePath);
-        if (session.messageCount > 0) {
-          // Decode the folder name back to the real project path
-          const projectName = decodeFolderName(folder);
-          session.project = projectName;
-          session.filePath = filePath;
-          sessions.push(session);
+        // Use cache if file hasn't changed
+        const fileStat = fs.statSync(filePath);
+        const cacheKey = filePath + ':' + fileStat.mtimeMs;
+        if (_sessionCache.has(cacheKey)) {
+          sessions.push(_sessionCache.get(cacheKey));
+          continue;
         }
-      } catch (e) {
-        // skip broken files
-      }
+
+        const session = await parseSessionFile(filePath);
+        if (session.messageCount === 0) continue;
+
+        const projectName = decodeFolderName(folder);
+        session.project = projectName;
+        session.filePath = filePath;
+
+        // Parse subagents (they live in a directory with same name as the session UUID)
+        const sessionUuid = path.basename(file, '.jsonl');
+        const sessionDir = path.join(folderPath, sessionUuid);
+        const subagents = await parseSubagents(sessionDir);
+
+        if (subagents.length > 0) {
+          session.subagents = subagents;
+          // Merge subagent costs into session totals
+          for (const sub of subagents) {
+            session.totalInputTokens += sub.input;
+            session.totalOutputTokens += sub.output;
+            session.totalCacheWriteTokens += sub.cacheWrite;
+            session.totalCacheReadTokens += sub.cacheRead;
+            session.totalCost += sub.cost;
+
+            // Merge subagent per-model stats
+            for (const [m, stats] of Object.entries(sub.models)) {
+              if (!session.models[m]) session.models[m] = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 };
+              session.models[m].input += stats.input;
+              session.models[m].output += stats.output;
+              session.models[m].cacheWrite += stats.cacheWrite;
+              session.models[m].cacheRead += stats.cacheRead;
+              session.models[m].cost += stats.cost;
+            }
+
+            // Merge subagent costByDay
+            for (const [day, data] of Object.entries(sub.costByDay)) {
+              if (!session.costByDay[day]) {
+                session.costByDay[day] = { cost: 0, tokens: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, msgs: 0, firstTs: null, lastTs: null };
+              }
+              const d = session.costByDay[day];
+              d.cost += data.cost;
+              d.tokens += data.tokens;
+              d.input += data.input;
+              d.output += data.output;
+              d.cacheWrite += data.cacheWrite;
+              d.cacheRead += data.cacheRead;
+              d.msgs += data.msgs;
+              if (data.firstTs && (!d.firstTs || data.firstTs < d.firstTs)) d.firstTs = data.firstTs;
+              if (data.lastTs && (!d.lastTs || data.lastTs > d.lastTs)) d.lastTs = data.lastTs;
+            }
+          }
+        }
+
+        _sessionCache.set(cacheKey, session);
+        sessions.push(session);
+      } catch (e) { /* skip broken files */ }
     }
   }
 
   return sessions;
 }
 
+// ─── Aggregation & Filtering ─────────────────────────────────────────────────
+
+function filterSessions(sessions, { startDate, endDate, project, model } = {}) {
+  return sessions.filter(s => {
+    if (project && s.project && !s.project.toLowerCase().includes(project.toLowerCase())) return false;
+    if (model && s.model && !s.model.toLowerCase().includes(model.toLowerCase())) return false;
+    if (startDate || endDate) {
+      // Check if any costByDay falls within range
+      const days = Object.keys(s.costByDay || {});
+      if (days.length > 0) {
+        const hasMatch = days.some(d => {
+          if (startDate && d < startDate) return false;
+          if (endDate && d > endDate) return false;
+          return true;
+        });
+        if (!hasMatch) return false;
+      } else {
+        const d = fmtDate(s.startedAt);
+        if (startDate && d < startDate) return false;
+        if (endDate && d > endDate) return false;
+      }
+    }
+    return true;
+  });
+}
+
 function aggregateByDay(sessions) {
   const dayMap = {};
   for (const s of sessions) {
-    // Use per-message costByDay for accurate daily attribution
     if (s.costByDay && Object.keys(s.costByDay).length > 0) {
       for (const [date, data] of Object.entries(s.costByDay)) {
         if (!dayMap[date]) {
-          dayMap[date] = { date, cost: 0, tokens: 0, sessions: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+          dayMap[date] = { date, cost: 0, tokens: 0, sessions: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, _ids: new Set() };
         }
         dayMap[date].cost += data.cost;
         dayMap[date].tokens += data.tokens;
@@ -251,40 +396,30 @@ function aggregateByDay(sessions) {
         dayMap[date].output += data.output;
         dayMap[date].cacheWrite += data.cacheWrite;
         dayMap[date].cacheRead += data.cacheRead;
-        // Count session only once per day (mark with set)
       }
-      // Count unique session-days
       for (const date of Object.keys(s.costByDay)) {
-        if (!dayMap[date]._sessionIds) dayMap[date]._sessionIds = new Set();
-        dayMap[date]._sessionIds.add(s.sessionId || s.filePath);
+        if (!dayMap[date]) dayMap[date] = { date, cost: 0, tokens: 0, sessions: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, _ids: new Set() };
+        dayMap[date]._ids.add(s.sessionId || s.filePath);
       }
     } else {
-      // Fallback: attribute all cost to session start date
-      const date = s.startedAt instanceof Date
-        ? s.startedAt.toISOString().slice(0, 10)
-        : new Date(s.startedAt).toISOString().slice(0, 10);
-      if (!dayMap[date]) {
-        dayMap[date] = { date, cost: 0, tokens: 0, sessions: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
-      }
+      const date = fmtDate(s.startedAt);
+      if (!dayMap[date]) dayMap[date] = { date, cost: 0, tokens: 0, sessions: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, _ids: new Set() };
       dayMap[date].cost += s.totalCost;
       dayMap[date].tokens += s.totalInputTokens + s.totalOutputTokens;
       dayMap[date].input += s.totalInputTokens;
       dayMap[date].output += s.totalOutputTokens;
       dayMap[date].cacheWrite += s.totalCacheWriteTokens;
       dayMap[date].cacheRead += s.totalCacheReadTokens;
-      if (!dayMap[date]._sessionIds) dayMap[date]._sessionIds = new Set();
-      dayMap[date]._sessionIds.add(s.sessionId || s.filePath);
+      dayMap[date]._ids.add(s.sessionId || s.filePath);
     }
   }
-  // Convert session ID sets to counts
   for (const d of Object.values(dayMap)) {
-    d.sessions = d._sessionIds ? d._sessionIds.size : 0;
-    delete d._sessionIds;
+    d.sessions = d._ids.size;
+    delete d._ids;
   }
   return Object.values(dayMap).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-// Get per-session breakdown for a specific date
 function getSessionsForDay(sessions, date) {
   const results = [];
   for (const s of sessions) {
@@ -313,9 +448,7 @@ function aggregateByProject(sessions) {
   const projMap = {};
   for (const s of sessions) {
     const proj = s.project || 'unknown';
-    if (!projMap[proj]) {
-      projMap[proj] = { project: proj, cost: 0, tokens: 0, sessions: 0 };
-    }
+    if (!projMap[proj]) projMap[proj] = { project: proj, cost: 0, tokens: 0, sessions: 0 };
     projMap[proj].cost += s.totalCost;
     projMap[proj].tokens += s.totalInputTokens + s.totalOutputTokens;
     projMap[proj].sessions++;
@@ -323,11 +456,78 @@ function aggregateByProject(sessions) {
   return Object.values(projMap).sort((a, b) => b.cost - a.cost);
 }
 
+function aggregateByModel(sessions) {
+  const modelMap = {};
+  for (const s of sessions) {
+    for (const [m, stats] of Object.entries(s.models || {})) {
+      if (!modelMap[m]) modelMap[m] = { model: m, cost: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, sessions: 0 };
+      modelMap[m].cost += stats.cost;
+      modelMap[m].input += stats.input;
+      modelMap[m].output += stats.output;
+      modelMap[m].cacheWrite += stats.cacheWrite;
+      modelMap[m].cacheRead += stats.cacheRead;
+    }
+    // Count sessions per primary model
+    const m = s.model || 'unknown';
+    if (!modelMap[m]) modelMap[m] = { model: m, cost: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, sessions: 0 };
+    modelMap[m].sessions++;
+  }
+  return Object.values(modelMap).sort((a, b) => b.cost - a.cost);
+}
+
+// ─── Export ──────────────────────────────────────────────────────────────────
+
+function exportToJson(sessions) {
+  return JSON.stringify(sessions.map(s => ({
+    project: s.project,
+    sessionId: s.sessionId,
+    model: s.model,
+    date: fmtDate(s.startedAt),
+    cost: parseFloat(s.totalCost.toFixed(4)),
+    inputTokens: s.totalInputTokens,
+    outputTokens: s.totalOutputTokens,
+    cacheWriteTokens: s.totalCacheWriteTokens,
+    cacheReadTokens: s.totalCacheReadTokens,
+    messageCount: s.messageCount,
+    models: s.models,
+    subagentCount: (s.subagents || []).length,
+    costByDay: s.costByDay,
+  })), null, 2);
+}
+
+function exportToCsv(sessions) {
+  const header = 'Project,Session ID,Model,Date,Cost,Input Tokens,Output Tokens,Cache Write,Cache Read,Messages,Subagents';
+  const rows = sessions.map(s => [
+    '"' + (s.project || '').replace(/"/g, '""') + '"',
+    s.sessionId || '',
+    s.model || '',
+    fmtDate(s.startedAt),
+    s.totalCost.toFixed(4),
+    s.totalInputTokens,
+    s.totalOutputTokens,
+    s.totalCacheWriteTokens,
+    s.totalCacheReadTokens,
+    s.messageCount,
+    (s.subagents || []).length,
+  ].join(','));
+  return [header, ...rows].join('\n');
+}
+
+function fmtDate(d) {
+  try {
+    return (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
+  } catch (e) { return 'N/A'; }
+}
+
 module.exports = {
   getAllSessions,
+  filterSessions,
   aggregateByDay,
   aggregateByProject,
+  aggregateByModel,
   getSessionsForDay,
   calculateCost,
+  exportToJson,
+  exportToCsv,
   PRICING,
 };
